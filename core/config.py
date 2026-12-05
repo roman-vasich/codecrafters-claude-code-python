@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class LogSettings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["json", "console"] = "console"
+    log_console_stream: Literal["stdout", "stderr"] = "stderr"
 
     model_config = SettingsConfigDict(env_prefix="LOG_")
 
@@ -70,7 +71,14 @@ class Settings(BaseSettings):
             ],
         )
 
-        handler = logging.StreamHandler(sys.stdout)
+        # TODO: Move into dedicated module
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        stream = sys.stdout
+        if settings.log_console_stream == "stderr":
+            stream = sys.stderr
+
+        handler = logging.StreamHandler(stream)
         handler.setFormatter(formatter)
 
         root_logger = logging.getLogger()

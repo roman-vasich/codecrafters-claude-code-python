@@ -7,21 +7,10 @@ from openai import AsyncOpenAI
 
 from app.agent import AsyncChatAgentSession
 from app.registry import ToolRegistry
-from core.config import Settings
 from app.tools.read import ReadTool
+from core.config import Settings
 
 logger = structlog.getLogger(__name__)
-
-
-async def log_request(request: httpx.Request):
-    logger.debug("Sending request", method=request.method, url=request.url)
-
-
-async def log_response(response: httpx.Response):
-    await response.aread()
-    logger.debug(
-        "Recieved response", status_code=response.status_code, text=response.text
-    )
 
 
 async def main():
