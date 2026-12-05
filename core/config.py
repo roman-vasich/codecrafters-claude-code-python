@@ -19,10 +19,12 @@ class Settings(BaseSettings):
         env_nested_delimiter="__", env_file=".env", extra="ignore"
     )
     base_model: str = Field(
-        validation_alias=AliasChoices("BASE_MODEL", "OPENROUTER_BASE_MODEL")
+        validation_alias=AliasChoices("BASE_MODEL", "OPENROUTER_BASE_MODEL"),
+        default="anthropic/claude-haiku-4.5",
     )
     base_url: str = Field(
-        validation_alias=AliasChoices("BASE_URL", "OPENROUTER_BASE_URL")
+        validation_alias=AliasChoices("BASE_URL", "OPENROUTER_BASE_URL"),
+        default="https://openrouter.ai/api/v1",
     )
     api_key: SecretStr = Field(
         validation_alias=AliasChoices("API_KEY", "OPENROUTER_API_KEY")
