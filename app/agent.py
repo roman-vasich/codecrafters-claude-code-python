@@ -53,7 +53,8 @@ class AsyncChatAgentSession:
         self._client = client
         self._context: list[ChatCompletionMessageParam] = []
         self._tools = tools
-        self._set_system_prompt(system)
+        if system is not None:
+            self._set_system_prompt(system)
 
     def _set_system_prompt(self, system: str):
         msg = {"role": Roles.System.value, "content": system}
