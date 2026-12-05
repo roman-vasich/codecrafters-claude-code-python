@@ -1,18 +1,19 @@
-import logging
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from enum import Enum
 
+import structlog
 from openai import AsyncOpenAI
 from openai.types.chat.chat_completion import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion_message_param import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionMessageParam,
+    ChatCompletionToolMessageParam,
 )
-from openai.types.chat.chat_completion_tool_param import ChatCompletionToolParam
+from pydantic import BaseModel
 
-from app.models import Provider
+from app.registry import ToolRegistry, ToolError, ToolErrorResult
 
-log = logging.getLogger(__name__)
+log = structlog.getLogger(__name__)
 
 
 class Roles(Enum):
@@ -45,13 +46,11 @@ class AsyncChatAgentSession:
     def __init__(
         self,
         client: AsyncOpenAI,
-        provider: Provider,
+        tools: ToolRegistry,
         *,
-        tools: Iterable[ChatCompletionToolParam] = [],
         system: str | None = None,
     ):
         self._client = client
-        # What type is context supposed to be? Custom type maybe?
         self._context: list[ChatCompletionMessageParam] = []
         self._tools = tools
         self._set_system_prompt(system)
@@ -67,7 +66,9 @@ class AsyncChatAgentSession:
     def _push_assistant_choice(self, choice: ChatCompletionMessage):
         self._push_message_into_context(
             ChatCompletionAssistantMessageParam(
-                role=Roles.Assistant.value, content=choice.content
+                role=Roles.Assistant.value,
+                content=choice.content,
+                tool_calls=choice.tool_calls,
             )
         )
 
@@ -82,24 +83,60 @@ class AsyncChatAgentSession:
         _process_chat_reponse handles the agent responses, calls tools,
         processes finish reason ...
         """
-        end_turn = False
+        stop = False
         if len(response.choices) == 0:
             raise ValueError("Expected at least one choice")
 
-        for choice in response.choices:
-            # For now only handle stop and content fitler
-            match choice.finish_reason:
-                case FinishReason.Stop.value:
-                    self._push_assistant_choice(choice.message)
-                    end_turn = True
-                case FinishReason.ContentFilter.value:
-                    log.exception("Agent hit contect filter")
-                    raise ContentFilterError()
-                case _:
-                    log.debug("Agent unexpected finish reason")
-                    end_turn = True
+        choice = response.choices[0]
+        match choice.finish_reason:
+            case FinishReason.ToolCalls.value:
+                self._push_assistant_choice(choice.message)
+                results: MutableMapping[str, BaseModel] = {}
+                for call in choice.message.tool_calls:
+                    if call.type != "function":
+                        log.warning(
+                            "invalid function call type",
+                            response_id=response.id,
+                            type=call.type,
+                        )
+                        continue
+                    tool = self._tools.get(call.function.name)
+                    if tool is None:
+                        # TODO: Propagate to model
+                        raise ValueError("Expected tool name")
 
-        return end_turn
+                    # TODO: Propagate invalid request shape to model
+                    arguments = tool.request.model_validate_json(
+                        call.function.arguments
+                    )
+
+                    try:
+                        result = tool.invoke(arguments)
+                        results[call.id] = result
+                    except ToolError as e:
+                        log.debug("invocation resulted in error", error=e)
+                        results[call.id] = ToolErrorResult(
+                            code=e.code, message=e.message
+                        )
+
+                for id, result in results.items():
+                    content = result.model_dump_json()
+                    self._context.append(
+                        ChatCompletionToolMessageParam(
+                            tool_call_id=id, content=content, role="tool"
+                        )
+                    )
+            case FinishReason.Stop.value:
+                self._push_assistant_choice(choice.message)
+                stop = True
+            case FinishReason.ContentFilter.value:
+                log.exception("Agent hit contect filter")
+                raise ContentFilterError()
+            case _:
+                log.debug("Agent unexpected finish reason")
+                stop = True
+
+        return stop
 
     async def chat(
         self,
@@ -110,14 +147,16 @@ class AsyncChatAgentSession:
         max_tokens: int | None = None,
     ) -> Sequence[ChatCompletionMessageParam]:
         self._push_user_message(msg)
+        tools = self._tools.definitions()
 
         start = len(self._context)
         end_turn = False
+        # TODO: Add iteration limit
         while not end_turn:
             # TODO: Catch-Retry loop
             completion = await self._client.chat.completions.create(
                 messages=self._context,
-                tools=self._tools,
+                tools=tools,
                 model=model,
                 max_tokens=max_tokens,
             )
